@@ -84,19 +84,26 @@ export function resolveManualStatusApplications (message) {
           throw new Error('Unexpected Error.')
         if (request.kind === 'conversion') {
           const api = game.modules.get(MODULE_ID).api
+          const recipientActor = request.recipientUuid
+            ? await fromUuid(request.recipientUuid)
+            : actor
+          if (!recipientActor?.isOwner)
+            throw new Error('The conversion recipient cannot be edited.')
           const rollData =
             activity.getRollData?.() ?? activity.actor?.getRollData?.() ?? {}
           const plan = await api.planConversion(
             actor,
             request.conversion,
-            rollData
+            rollData,
+            { recipientActor }
           )
           await move('READY', { plan })
           await api.convert(actor, request.conversion, {
             message,
             key: request.key,
             rollData,
-            preparedPlan: plan
+            preparedPlan: plan,
+            recipientActor
           })
           await move('COMPLETE', { plan })
           continue

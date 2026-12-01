@@ -277,32 +277,137 @@ async function startTurn (actor, key) {
   })
 }
 
-export const statusEngine = {
-  getCount: getActorStatusCount,
-  planConversion: (actor, config, rollData) => {
-    assertActorOwnership(actor)
-    for (const id of [...conversionSources(config), config.destination]) {
-      const effect = findActorStatusEffect(actor, id)
+const withActorMutations = (actors, operation) => {
+  const keys = [...new Set(actors.map(actor => actor?.uuid))].sort()
+  if (keys.some(key => !key)) throw new Error('Choose valid conversion actors.')
+  const lock = index =>
+    index === keys.length
+      ? operation()
+      : enqueueActorOperation(keys[index], () => lock(index + 1))
+  return lock(0)
+}
+function validateConversionActors (actor, recipientActor, config) {
+  assertActorOwnership(actor)
+  assertActorOwnership(recipientActor)
+  const separateRecipient = actor.uuid !== recipientActor.uuid
+  const sources = conversionSources(config, {
+    allowSameStatus: separateRecipient
+  })
+  for (const [owner, ids] of [
+    [actor, sources],
+    [recipientActor, [config.destination]]
+  ]) {
+    for (const id of ids) {
+      const effect = findActorStatusEffect(owner, id)
       if (effect?.disabled || effect?.isSuppressed)
         throw new Error(
           'Enable the source and destination effects before converting their counts.'
         )
     }
-    return planConversion(
-      Object.fromEntries(
-        Object.keys(CONDITIONS).map(id => [id, getActorStatusCount(actor, id)])
-      ),
-      config,
-      rollData
+  }
+  return { sources, separateRecipient }
+}
+function validateConversionPlan (actor, recipientActor, config, plan) {
+  const { sources, separateRecipient } = validateConversionActors(
+    actor,
+    recipientActor,
+    config
+  )
+  if (
+    plan.destination !== config.destination ||
+    Boolean(plan.recipientAfter) !== separateRecipient ||
+    (separateRecipient &&
+      (plan.sourceActorUuid !== actor.uuid ||
+        plan.recipientActorUuid !== recipientActor.uuid))
+  )
+    throw new Error(
+      'The conversion plan does not match its target and recipient.'
     )
+  const checks = [
+    {
+      owner: actor,
+      ids: [
+        ...new Set([
+          ...sources,
+          ...(!separateRecipient ? [config.destination] : [])
+        ])
+      ],
+      before: plan.before,
+      after: plan.after
+    }
+  ]
+  if (separateRecipient)
+    checks.push({
+      owner: recipientActor,
+      ids: [config.destination],
+      before: plan.recipientBefore,
+      after: plan.recipientAfter
+    })
+  for (const { owner, ids, before, after } of checks) {
+    if (
+      !before ||
+      !after ||
+      Object.keys(before).length !== ids.length ||
+      Object.keys(after).length !== ids.length
+    )
+      throw new Error('The conversion plan contains unexpected statuses.')
+    for (const id of ids) {
+      if (
+        !Object.hasOwn(before, id) ||
+        !Object.hasOwn(after, id) ||
+        Number(getActorStatusCount(owner, id)) !== before[id]
+      )
+        throw new Error(
+          'Status counts changed while preparing conversion. Check them before retrying.'
+        )
+      integer(after[id])
+    }
+  }
+}
+
+export const statusEngine = {
+  getCount: getActorStatusCount,
+  planConversion: async (
+    actor,
+    config,
+    rollData = {},
+    { recipientActor = actor } = {}
+  ) => {
+    const { separateRecipient } = validateConversionActors(
+      actor,
+      recipientActor,
+      config
+    )
+    const counts = Object.fromEntries(
+      Object.keys(CONDITIONS).map(id => [id, getActorStatusCount(actor, id)])
+    )
+    const recipientCounts = separateRecipient
+      ? Object.fromEntries(
+          Object.keys(CONDITIONS).map(id => [
+            id,
+            getActorStatusCount(recipientActor, id)
+          ])
+        )
+      : counts
+    const plan = await planConversion(counts, config, rollData, {
+      recipientCounts
+    })
+    return separateRecipient
+      ? {
+          ...plan,
+          sourceActorUuid: actor.uuid,
+          recipientActorUuid: recipientActor.uuid
+        }
+      : plan
   },
   convert: (
     actor,
     config,
-    { message, key, rollData = {}, preparedPlan } = {}
+    { message, key, rollData = {}, preparedPlan, recipientActor = actor } = {}
   ) =>
-    withActorMutation(actor, async () => {
+    withActorMutations([actor, recipientActor], async () => {
       assertActorOwnership(actor)
+      assertActorOwnership(recipientActor)
       if (!message || !key)
         throw new Error(
           'A conversion requires a recorded activity or confirmation.'
@@ -314,49 +419,32 @@ export const statusEngine = {
           for (const [id, count] of Object.entries(plan.after))
             if (plan.before[id] !== count)
               await writeStatusCount(actor, id, count, { preserveState: true })
+          if (plan.recipientAfter) {
+            for (const [id, count] of Object.entries(plan.recipientAfter))
+              if (plan.recipientBefore[id] !== count)
+                await writeStatusCount(recipientActor, id, count, {
+                  preserveState: true
+                })
+          }
           if (plan.gained)
             await reportStatusApplication(
-              actor,
+              recipientActor,
               plan.destination,
               plan.gained,
-              plan.after[plan.destination],
+              (plan.recipientAfter ?? plan.after)[plan.destination],
               { message }
             )
           return plan
         },
         {
           prepare: async () => {
-            for (const id of [
-              ...conversionSources(config),
-              config.destination
-            ]) {
-              const effect = findActorStatusEffect(actor, id)
-              if (effect?.disabled || effect?.isSuppressed)
-                throw new Error(
-                  'Enable the source and destination effects before converting their counts.'
-                )
-            }
-            if (preparedPlan) {
-              const ids = new Set([
-                ...conversionSources(config),
-                config.destination
-              ])
-              for (const [id, before] of Object.entries(preparedPlan.before)) {
-                if (
-                  !ids.has(id) ||
-                  Number(getActorStatusCount(actor, id)) !== before
-                )
-                  throw new Error(
-                    'Status counts changed while preparing conversion. Check them before retrying.'
-                  )
-                integer(preparedPlan.after[id])
-              }
-            }
-            return {
-              workflowPlan:
-                preparedPlan ??
-                (await statusEngine.planConversion(actor, config, rollData))
-            }
+            const plan =
+              preparedPlan ??
+              (await statusEngine.planConversion(actor, config, rollData, {
+                recipientActor
+              }))
+            validateConversionPlan(actor, recipientActor, config, plan)
+            return { workflowPlan: plan }
           }
         }
       )

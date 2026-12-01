@@ -157,8 +157,10 @@ export function renderManualResolutionPrompts (message, html) {
       request.kind === 'conversion'
         ? `${request.actorName}: convert ${(request.conversion.sources ?? [])
             .map(id => CONDITIONS[id]?.name ?? id)
-            .join(' + ')} into ${
-            definition.name
+            .join(' + ')} into ${definition.name}${
+            request.recipientUuid && request.recipientUuid !== request.actorUuid
+              ? ' for ' + request.recipientName
+              : ''
           }. Was the special requirement met?`
         : definition.counted === false
         ? `${request.actorName}: activate ${definition.name}. Was the special requirement met?`

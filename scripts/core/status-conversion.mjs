@@ -2,7 +2,7 @@ import { CONDITIONS } from '../statuses/index.mjs'
 import { integer } from '../statuses/base.mjs'
 
 export const conversionSourceId = id => id
-export function conversionSources (config) {
+export function conversionSources (config, { allowSameStatus = false } = {}) {
   const requested = [...new Set(config.sources ?? [])]
   if (
     !requested.length ||
@@ -16,13 +16,21 @@ export function conversionSources (config) {
     CONDITIONS[config.destination].counted === false
   )
     throw new Error('Choose a counted destination status.')
-  if (requested.includes(config.destination))
+  if (!allowSameStatus && requested.includes(config.destination))
     throw new Error('The destination must be a different status.')
   return requested
 }
 
-export async function planConversion (counts, config, rollData = {}) {
-  const sources = conversionSources(config)
+export async function planConversion (
+  counts,
+  config,
+  rollData = {},
+  { recipientCounts = counts } = {}
+) {
+  const separateRecipient = recipientCounts !== counts
+  const sources = conversionSources(config, {
+    allowSameStatus: separateRecipient
+  })
   if (!['all', 'half', 'fixed', 'formula'].includes(config.amount ?? 'all'))
     throw new Error('Choose a valid conversion amount.')
   const multiplier = Number(config.multiplier ?? 1)
@@ -46,9 +54,7 @@ export async function planConversion (counts, config, rollData = {}) {
         count
       }).evaluate()
       if (!Number.isFinite(roll.total) || roll.total < 0)
-        throw new Error(
-          'Conversion formula cannot produce a negative number.'
-        )
+        throw new Error('Conversion formula cannot produce a negative number.')
       amount = round(roll.total)
     }
     amount = Math.min(count, amount)
@@ -57,6 +63,23 @@ export async function planConversion (counts, config, rollData = {}) {
   }
   const gained = integer(round(consumed * multiplier))
   const destination = config.destination
+  if (separateRecipient) {
+    const recipientBefore = {
+      [destination]: integer(Number(recipientCounts[destination] ?? 0))
+    }
+    const recipientAfter = {
+      [destination]: integer(recipientBefore[destination] + gained)
+    }
+    return {
+      before,
+      after,
+      recipientBefore,
+      recipientAfter,
+      gained,
+      consumed,
+      destination
+    }
+  }
   before[destination] = integer(Number(counts[destination] ?? 0))
   after[destination] = integer(before[destination] + gained)
   return { before, after, gained, consumed, destination }

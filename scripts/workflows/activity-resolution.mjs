@@ -10,7 +10,8 @@ import {
   getActivityOutcome,
   getStatusApplications,
   getApplicationTrigger,
-  getActivityConversion
+  getActivityConversion,
+  getActivityActorUuids
 } from '../activities/activity-helpers.mjs'
 import { CONDITIONS } from '../statuses/index.mjs'
 import { integer } from '../statuses/base.mjs'
@@ -42,10 +43,11 @@ export async function processActivityStatuses (message, messageContext) {
     const prompts = []
     for (const [condition, config] of entries) {
       if (getApplicationTrigger(activity, config) !== 'manual') continue
-      const targets =
-        config.recipient === 'self'
-          ? [source.uuid]
-          : (message.system.targets ?? []).map(t => t.actor)
+      const targets = getActivityActorUuids(
+        config.recipient,
+        source,
+        (message.system.targets ?? []).map(t => t.actor)
+      )
       for (const uuid of new Set(targets.filter(Boolean))) {
         const actor = await context.actorFromUuid(uuid)
         if (!actor?.isOwner) continue
@@ -99,7 +101,7 @@ export async function processActivityStatuses (message, messageContext) {
   for (const [condition, config] of entries) {
     if (getApplicationTrigger(activity, config) !== event) continue
     if (event !== 'use' && !targetUuids.some(Boolean)) continue
-    const uuids = config.recipient === 'self' ? [source.uuid] : targetUuids
+    const uuids = getActivityActorUuids(config.recipient, source, targetUuids)
     for (const uuid of new Set(uuids.filter(Boolean))) {
       const actor = await context.actorFromUuid(uuid)
       if (!actor?.isOwner || isDowned(actor)) continue
@@ -168,37 +170,77 @@ export async function processActivityConversion (message, messageContext) {
   }
   if (trigger !== 'use' && trigger !== 'manual' && !targets.some(Boolean))
     return
-  const uuids = config.recipient === 'self' ? [source.uuid] : targets
-  const actors = (
+  const targetUuids = getActivityActorUuids(config.target, source, targets)
+  const recipientUuids = getActivityActorUuids(
+    config.recipient,
+    source,
+    targets
+  )
+  const pairs =
+    targetUuids.length === 1
+      ? recipientUuids.map(recipientUuid => [targetUuids[0], recipientUuid])
+      : targetUuids.map((targetUuid, index) => [
+          targetUuid,
+          recipientUuids.length === 1
+            ? recipientUuids[0]
+            : recipientUuids[index]
+        ])
+  const participants = (
     await Promise.all(
-      [...new Set(uuids.filter(Boolean))].map(uuid =>
-        context.actorFromUuid(uuid)
-      )
+      pairs.map(async ([targetUuid, recipientUuid]) => {
+        const [targetActor, recipientActor] = await Promise.all([
+          context.actorFromUuid(targetUuid),
+          context.actorFromUuid(recipientUuid)
+        ])
+        return targetActor?.isOwner &&
+          recipientActor?.isOwner &&
+          !isDowned(targetActor) &&
+          !isDowned(recipientActor)
+          ? {
+              targetActor,
+              recipientActor,
+              key:
+                targetUuid === recipientUuid
+                  ? 'conversion:' + activity.id + ':' + targetUuid
+                  : 'conversion:' +
+                    activity.id +
+                    ':' +
+                    targetUuid +
+                    ':' +
+                    recipientUuid
+            }
+          : null
+      })
     )
-  ).filter(actor => actor?.isOwner && !isDowned(actor))
+  ).filter(Boolean)
   const api = game.modules.get(MODULE_ID).api
   if (trigger === 'manual') {
-    if (!actors.length) return
+    if (!participants.length) return
     await resolveMessageEffect(
       message,
       'manual-conversion-prompt',
       async () => {
-        const prompts = actors.map(actor => ({
-          kind: 'conversion',
-          key: `conversion:${activity.id}:${actor.uuid}`,
-          actorUuid: actor.uuid,
-          actorName: actor.name,
-          condition: config.destination,
-          conversion: config,
-          description: config.description ?? '',
-          formula: 'conversion'
-        }))
+        const prompts = participants.map(
+          ({ targetActor, recipientActor, key }) => ({
+            kind: 'conversion',
+            key,
+            actorUuid: targetActor.uuid,
+            actorName: targetActor.name,
+            recipientUuid: recipientActor.uuid,
+            recipientName: recipientActor.name,
+            condition: config.destination,
+            conversion: config,
+            description: config.description ?? '',
+            formula: 'conversion'
+          })
+        )
         await ChatMessage.create({
           author: message.author?.id ?? game.user.id,
           speaker: message.speaker,
-          content: `<p><strong>Convert status count: ${escapeHTML(
-            activity.name ?? ''
-          )}</strong></p>`,
+          content:
+            '<p><strong>Convert status count: ' +
+            escapeHTML(activity.name ?? '') +
+            '</strong></p>',
           whisper: message.whisper ?? [],
           blind: Boolean(message.blind),
           flags: {
@@ -213,10 +255,11 @@ export async function processActivityConversion (message, messageContext) {
     )
     return
   }
-  for (const actor of actors)
-    await api.convert(actor, config, {
+  for (const { targetActor, recipientActor, key } of participants)
+    await api.convert(targetActor, config, {
       message: receipt,
-      key: `conversion:${activity.id}:${actor.uuid}`,
+      key,
+      recipientActor,
       rollData: activity.getRollData?.() ?? source.getRollData?.() ?? {}
     })
 }

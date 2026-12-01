@@ -2,12 +2,14 @@ import { MODULE_ID } from '../core/runtime.mjs'
 import { conversionSourceId } from '../core/status-conversion.mjs'
 import { CONDITIONS } from '../statuses/index.mjs'
 
+// ✌︎●︎●︎ ♒︎♋︎♓︎●︎ ☪︎♏︎❒︎□︎ ♋︎■︎♎︎ 👌︎♓︎⬧︎♒︎□︎◻︎ 
 export function getStatusApplications (activity) {
   if (activity?.flags?.[MODULE_ID]?.statusApplicationsEnabled === false)
     return {}
   return activity?.flags?.[MODULE_ID]?.statusApplications ?? {}
 }
 
+// 👌︎●︎♋︎❍︎♏︎ ☪︎♋︎♎︎♋︎ ♐︎□︎❒︎ ⧫︎♒︎♓︎⬧︎ 
 export function getApplicationTriggerChoices (activity) {
   return {
     use: 'On use',
@@ -31,7 +33,11 @@ export function getApplicationTrigger (activity, config) {
 }
 
 export const getActivityConversion = activity => {
-  const config = activity?.flags?.[MODULE_ID]?.conversion ?? {}
+  const stored = activity?.flags?.[MODULE_ID]?.conversion ?? {}
+  const config = {
+    ...stored,
+    target: stored.target ?? stored.recipient ?? 'target'
+  }
   return config.sources
     ? {
         ...config,
@@ -154,4 +160,10 @@ export function renderEnabledStatuses (element, ids) {
     badge.append(icon, document.createTextNode(definition.name))
     element.append(badge)
   }
+}
+
+export function getActivityActorUuids (selection, actor, targets = []) {
+  if (selection === 'self') return [actor.uuid]
+  const uuids = [...new Set(targets.filter(Boolean))]
+  return uuids.length ? uuids : [actor.uuid]
 }

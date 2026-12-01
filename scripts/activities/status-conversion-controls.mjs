@@ -115,6 +115,12 @@ export function addConversionControls (app, html, context = {}) {
   value.value = String(saved.value)
   value.placeholder = 'Count or formula using @count'
   const valueRow = field('Count / formula', value)
+  const target = select([
+    ['target', 'Target(s)'],
+    ['self', 'User']
+  ])
+  target.value = saved.target
+  field('Target', target)
   const recipient = select([
     ['target', 'Target(s)'],
     ['self', 'User']
@@ -143,7 +149,10 @@ export function addConversionControls (app, html, context = {}) {
     content,
     async value => {
       const config = { ...saved, enabled: value, sources: [...activeSources] }
-      if (value && config.sources.length) conversionSources(config)
+      if (value && config.sources.length)
+        conversionSources(config, {
+          allowSameStatus: target.value !== recipient.value
+        })
       await item.update({
         [`system.activities.${activity.id}.flags.${MODULE_ID}.conversion`]:
           config
@@ -163,6 +172,7 @@ export function addConversionControls (app, html, context = {}) {
     destination,
     amount,
     value,
+    target,
     recipient,
     trigger,
     description
@@ -186,6 +196,7 @@ export function addConversionControls (app, html, context = {}) {
             value: value.value.trim(),
             multiplier: saved.multiplier,
             rounding: saved.rounding,
+            target: target.value,
             recipient: recipient.value,
             trigger: trigger.value,
             description: description.value.trim()
@@ -215,6 +226,7 @@ export function addConversionControls (app, html, context = {}) {
           destination.value = saved.destination
           amount.value = saved.amount
           value.value = saved.value
+          target.value = saved.target
           recipient.value = saved.recipient
           trigger.value = getApplicationTrigger(activity, saved)
           description.value = saved.description ?? ''
